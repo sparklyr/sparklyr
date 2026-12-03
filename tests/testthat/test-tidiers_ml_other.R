@@ -482,14 +482,17 @@ test_that("lda.tidy() works", {
     exp.names = c("topic", "term", "beta")
   )
 
-  # account for LDA method behavior change in Spark 3.0.0
+  # account for LDA method behavior changes in Spark 3.0.0 and 4.3.0
+  expected_beta <- if (spark_version(sc) < "3.0.0") {
+    c(0.8773, 0.9466, 1.2075)
+  } else if (spark_version(sc) < "4.3.0") {
+    c(0.8790, 0.9478, 1.1515)
+  } else {
+    c(0.8788, 0.9467, 1.1543)
+  }
   expect_equal(
     td1$beta[1:3],
-    ifelse(
-      spark_version(sc) < "3.0.0",
-      list(c(0.8773, 0.9466, 1.2075)),
-      list(c(0.8790, 0.9478, 1.1515))
-    )[[1]],
+    expected_beta,
     tolerance = 0.001,
     scale = 1
   )
