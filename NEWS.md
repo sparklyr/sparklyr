@@ -1,6 +1,24 @@
 # Sparklyr (dev)
 
+## New
+
+- Adds support for Spark 4.3.
+
+- The JARs are rebuilt against Spark 3.5.10 and 4.0.5.
+
 ## Fixes
+
+- Fixed `spark_apply()`, and any `invoke()` on `SparkEnv`, failing on Spark 4.3
+with `ClassNotFoundException: com.google.protobuf.MessageOrBuilder`. Spark 4.3
+uses a protobuf class in a `SparkEnv` method signature, and does not ship the
+protobuf runtime it needs. When Java reflection cannot load the methods of a
+class, `invoke()` now reads the methods from the class file, and calls the
+matching one through a `MethodHandle`.
+
+- Fixed `copy_to()`, `collect()`, and `spark_apply()` failing with Arrow on
+Spark 4.3 with `NoSuchMethodError` for `ArrowUtils.toArrowSchema`. Spark 4.3
+added a fifth argument to that method. The JAR now finds the version that
+exists at runtime (#3544).
 
 - Fixed `spark_connect()` failing on Kubernetes (`k8s://`) masters when
 `spark-defaults.conf` sets `spark.submit.deployMode cluster`, due to the gateway
