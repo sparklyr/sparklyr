@@ -1,7 +1,118 @@
 package sparklyr
 
-import scala.collection.mutable.HashMap
+import java.io.{BufferedInputStream, DataInputStream, EOFException}
+import java.lang.invoke.{MethodHandles, MethodType}
+import java.lang.reflect.InvocationTargetException
+
+import scala.collection.mutable.{ArrayBuffer, HashMap, HashSet}
 import scala.language.existentials
+
+// Finds public methods by reading class files, not by reflection. Reflection
+// loads the types of all the methods in a class, and fails if one of the types
+// cannot load. This reader loads only the types of the methods it returns.
+object ClassFileMethods {
+  case class Candidate(owner: Class[_], methodType: MethodType, isStatic: Boolean)
+
+  private val AccPublic = 0x0001
+  private val AccStatic = 0x0008
+
+  // Returns the public methods named `name` that `cls` declares or inherits.
+  // Methods whose types cannot load are left out.
+  def find(cls: Class[_], name: String): Array[Candidate] = {
+    val found = ArrayBuffer[Candidate]()
+    val descriptors = HashSet[String]()
+    val visited = HashSet[Class[_]]()
+
+    def visit(c: Class[_], isSuperInterface: Boolean): Unit = {
+      if (c == null || !visited.add(c)) return
+      val methods = try {
+        declaredMethods(c)
+      } catch {
+        case _: Exception => Seq.empty
+      }
+      methods.foreach { case (access, methodName, descriptor) =>
+        val isStatic = (access & AccStatic) != 0
+        // Like getMethods, leave out static methods of superinterfaces, and
+        // keep only the first (most derived) method for each descriptor.
+        if (methodName == name && (access & AccPublic) != 0 &&
+            !(isStatic && isSuperInterface) && descriptors.add(descriptor)) {
+          try {
+            val methodType = MethodType.fromMethodDescriptorString(descriptor, c.getClassLoader)
+            found += Candidate(c, methodType, isStatic)
+          } catch {
+            case _: LinkageError =>
+            case _: TypeNotPresentException =>
+          }
+        }
+      }
+      visit(c.getSuperclass, false)
+      c.getInterfaces.foreach(i => visit(i, true))
+    }
+
+    visit(cls, false)
+    found.toArray
+  }
+
+  // Returns (access flags, name, descriptor) for each method in the class
+  // file of `cls`.
+  def declaredMethods(cls: Class[_]): Seq[(Int, String, String)] = {
+    val stream = cls.getResourceAsStream("/" + cls.getName.replace('.', '/') + ".class")
+    if (stream == null) return Seq.empty
+    val in = new DataInputStream(new BufferedInputStream(stream))
+    try {
+      skip(in, 8) // magic, minor version, major version
+      val poolSize = in.readUnsignedShort()
+      val utf8 = new Array[String](poolSize)
+      var i = 1
+      while (i < poolSize) {
+        in.readUnsignedByte() match {
+          case 1 => utf8(i) = in.readUTF()
+          case 3 | 4 => skip(in, 4)
+          case 5 | 6 => skip(in, 8); i += 1 // 8-byte constants use two entries
+          case 7 | 8 | 16 | 19 | 20 => skip(in, 2)
+          case 9 | 10 | 11 | 12 | 17 | 18 => skip(in, 4)
+          case 15 => skip(in, 3)
+          case tag => throw new IllegalStateException(s"unknown constant pool tag $tag")
+        }
+        i += 1
+      }
+      skip(in, 6) // access flags, this class, super class
+      skip(in, 2 * in.readUnsignedShort()) // interfaces
+      val fieldCount = in.readUnsignedShort()
+      (0 until fieldCount).foreach { _ =>
+        skip(in, 6) // access flags, name, descriptor
+        skipAttributes(in)
+      }
+      val methodCount = in.readUnsignedShort()
+      (0 until methodCount).map { _ =>
+        val access = in.readUnsignedShort()
+        val name = utf8(in.readUnsignedShort())
+        val descriptor = utf8(in.readUnsignedShort())
+        skipAttributes(in)
+        (access, name, descriptor)
+      }.toList
+    } finally {
+      in.close()
+    }
+  }
+
+  private def skipAttributes(in: DataInputStream): Unit = {
+    val count = in.readUnsignedShort()
+    (0 until count).foreach { _ =>
+      skip(in, 2) // name
+      skip(in, in.readInt())
+    }
+  }
+
+  private def skip(in: DataInputStream, n: Int): Unit = {
+    var left = n
+    while (left > 0) {
+      val skipped = in.skipBytes(left)
+      if (skipped <= 0) throw new EOFException()
+      left -= skipped
+    }
+  }
+}
 
 class Invoke {
   // Find a matching method signature in an array of signatures of constructors
@@ -132,6 +243,47 @@ class Invoke {
       None
     }
 
+  // Calls one of the candidates from ClassFileMethods through a MethodHandle.
+  // Like Method.invoke, errors from the method are wrapped in
+  // InvocationTargetException.
+  def invokeCandidate(
+    cls: Class[_],
+    candidates: Array[ClassFileMethods.Candidate],
+    obj: Object,
+    methodName: String,
+    args: Array[Object],
+    logger: Logger): Object = {
+
+    val index = findMatchedSignature(
+      candidates.map(_.methodType.parameterArray),
+      args,
+      logger)
+
+    if (index.isEmpty) {
+      logger.logWarning(
+        s"cannot find matching method ${cls}.$methodName. " +
+        s"Candidates are:")
+      candidates.foreach { c =>
+        logger.logWarning(s"$methodName(${c.methodType.parameterArray.mkString(",")})")
+      }
+      throw new Exception(s"No matched method found for $cls.$methodName")
+    }
+
+    val candidate = candidates(index.get)
+    val lookup = MethodHandles.publicLookup()
+    val handle = if (candidate.isStatic) {
+      lookup.findStatic(candidate.owner, methodName, candidate.methodType).asFixedArity()
+    } else {
+      lookup.findVirtual(candidate.owner, methodName, candidate.methodType).asFixedArity().bindTo(obj)
+    }
+
+    try {
+      handle.invokeWithArguments(args: _*)
+    } catch {
+      case t: Throwable => throw new InvocationTargetException(t)
+    }
+  }
+
   def invoke(
     cls: Class[_],
     objId: String, // for logging purpose only
@@ -140,7 +292,19 @@ class Invoke {
     args: Array[Object],
     logger: Logger): Object = {
 
-    val methods = cls.getMethods
+    val methods = try {
+      cls.getMethods
+    } catch {
+      // getMethods loads the types of every public method. If one of those
+      // types cannot load (for example, a missing dependency), use the class
+      // file to find the methods with this name.
+      case e: LinkageError =>
+        val candidates = ClassFileMethods.find(cls, methodName)
+        if (candidates.nonEmpty) {
+          return invokeCandidate(cls, candidates, obj, methodName, args, logger)
+        }
+        Array.empty[java.lang.reflect.Method]
+    }
     val selectedMethods = methods.filter(m => m.getName == methodName)
     if (selectedMethods.length > 0) {
       val index = findMatchedSignature(
