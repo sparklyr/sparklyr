@@ -1,4 +1,4 @@
-# Sparklyr (dev)
+# Sparklyr 1.9.7
 
 ## New
 

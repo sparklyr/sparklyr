@@ -1,96 +1,42 @@
-## Resubmission
-
-This is a resubmission. In this version I have:
-
-- Fixed the "Rd files without \usage" NOTE from the Debian r-devel pre-test.
-Removed the parameter-only Rd topics `ensure`, `generic_call_interface`,
-`ml_kmeans_cluster_eval`, and `spark_statistical_routines`. Their parameters
-are now documented on exported functions that have a `\usage` section.
-
 ## Submission
 
-- `spark_read_jdbc()` is now an S3 generic, so extension packages such as
-`pysparklyr` can provide their own method.
+- Adds support for Spark 4.3.
 
-- The JARs are rebuilt against Spark 3.5.9 and 4.0.4.
+- The JARs are rebuilt against Spark 3.5.10 and 4.0.5.
 
-- Corrects docs in ml_generalized_linear_regression() for Binomial, switching
-LogLog to CLogLog (https://spark.apache.org/docs/latest/ml-classification-regression.htm)
-(@000wahab000 / #3530)
+- Fixed `spark_apply()`, and any `invoke()` on `SparkEnv`, failing on Spark 4.3
+with `ClassNotFoundException: com.google.protobuf.MessageOrBuilder`. Spark 4.3
+uses a protobuf class in a `SparkEnv` method signature, and does not ship the
+protobuf runtime it needs. When Java reflection cannot load the methods of a
+class, `invoke()` now reads the methods from the class file, and calls the
+matching one through a `MethodHandle`.
 
-- Fixed the Spark 4 (Scala 2.13) backend returning `java.util.List` results that
-wrap a Scala `Seq`, such as the output of `JavaRDD.take()` or
-`JavaRDD.collect()` reached through `invoke()`, as a single Java object
-reference. They are now unwrapped into an R list, as they are on the Spark 3
-backend, which had a `SeqWrapper` case that the Scala 2.13 port dropped
-(Scala 2.13 keeps its wrapper classes `private[collection]`, so the backend
-now recognises them by name) (@jiayuasu / #3531).
+- Fixed `copy_to()`, `collect()`, and `spark_apply()` failing with Arrow on
+Spark 4.3 with `NoSuchMethodError` for `ArrowUtils.toArrowSchema`. Spark 4.3
+added a fifth argument to that method. The JAR now finds the version that
+exists at runtime (#3544).
 
-- Fixed `download_scalac()`, which failed because Lightbend no longer hosts the
-Scala downloads. It now uses the Scala GitHub releases, and a new `urls`
-argument lets users point to a different location (#3532).
-
-- Fixed "argument is of length zero" errors in two places. `spark_config_packages()`
-failed for `"rapids"` when `method` was not given. ML functions failed on older
-Spark versions when a version-gated argument with a `NULL` default, such as
-`variance_col` or `offset_col`, was set (@sims1253 / #3528).
-
-- Fixed a spurious "one argument not used by format" warning from
-`spark_require_version()` when a Spark version requirement isn't met.
-
-- Fixed a spurious "NAs introduced by coercion to integer range" warning when
-collecting with Arrow and `n = Inf`, such as `collect()` of all rows or printing
-a large `tbl_spark`.
-
-- Fixed `augment()` on linear and generalized linear regression models, which
-errored with "Can't rename columns that don't exist" when `type.residuals` is
-not `"working"` and no `newdata` is supplied.
-
-- Fixed `names<-()` on a `tbl_spark`, which errored with "Can't escape back
-tick from string" on recent `dbplyr`.
-
-- Fixed `ml_gbt_classifier()` on Spark < 2.2, which classed fitted models as
-`ml_multilayer_perceptron_classification_model` instead of
-`ml_gbt_classification_model`.
-
-- Fixed `ft_robust_scaler()`, which returned a generic `ml_transformer` instead
-of an `ml_robust_scaler_model` when fitted.
-
-- Fixed the `sparklyr.stream.collect.timeout` and
-`sparklyr.stream.validate.timeout` options, which were silently ignored.
-
-- Fixed `sdf_pivot()` so a multi-column pivot, such as `a ~ b + c`, fails with a
-clear "pivot column is not length one" error instead of a confusing "missing
-variables in dataset" error.
-
-- Fixed `spark_write()` and `spark_write_table()`, which always errored when
-passed a `spark_jobj`.
-
-- `spark_connect()` now loads `pysparklyr` for `method = "snowpark_connect"`
-and `method = "sail"`, as it already did for `"spark_connect"` and
-`"databricks_connect"`. It errors with a clear message if `pysparklyr` is not
-installed.
-
-- Internal reorganization of the package's R source files, consolidating
-related functions into a smaller, more cohesive set of scripts. No exported
-functions, behavior, or APIs change. Functions that the R worker code needs,
-such as those used by `spark_apply()`, stay in the files embedded in the JARs,
-so the worker continues to run.
-
-- Reorganized the test suite to follow a strict 1:1 correspondence between each
-test file and its R source file. No tests were added, removed, or altered.
+- Fixed `spark_connect()` failing on Kubernetes (`k8s://`) masters when
+`spark-defaults.conf` sets `spark.submit.deployMode cluster`, due to the gateway
+inheriting that deploy mode and launching in a separate driver pod instead of
+locally. The gateway is now started in client mode unless
+`sparklyr.shell.deploy-mode` or `sparklyr.shell.master` is set, as
+`spark_config_kubernetes()` does. Connection failures are also easier to
+diagnose: the gateway connection loop now actually retries and includes the
+spark-submit log in the final error, and `options(sparklyr.log.console = TRUE)`,
+which that error recommends, now works (@grantmcdermott / #3541).
 
 ## Test environments
 
-- Spark 4.1: Ubuntu 24.04.5 LTS (x86_64, linux-gnu), R version 4.6.1 (2026-06-24)
-- Spark 4.1 w Arrow: Ubuntu 24.04.5 LTS (x86_64, linux-gnu), R version 4.6.1 (2026-06-24)
+- Spark 4.3: Ubuntu 26.04.1 LTS (x86_64, linux-gnu), R version 4.6.2 (2026-10-29)
+- Spark 4.3 w Arrow: Ubuntu 26.04.1 LTS (x86_64, linux-gnu), R version 4.6.2 (2026-10-29)
 
 ## R CMD check environments
 
-- Ubuntu 24.04.5 LTS (x86_64, linux-gnu), R version 4.6.1 (2026-06-24)
-- Ubuntu 24.04.5 LTS (x86_64, linux-gnu), R Under development (unstable) (2026-09-30 r90605)
-- Windows Server 2022 x64 (build 26100) (x86_64, mingw32), R version 4.6.1 (2026-06-24 ucrt)
-- macOS Tahoe 26.6.2 (aarch64, darwin23), R version 4.6.1 (2026-06-24)
+- Windows Server 2022 x64 (build 26100) (x86_64, mingw32), R version 4.6.2 (2026-10-29 ucrt)
+- Ubuntu 26.04.1 LTS (x86_64, linux-gnu), R version 4.6.2 (2026-10-29)
+- Ubuntu 26.04.1 LTS (x86_64, linux-gnu), R Under development (unstable) (2026-11-30 r91009)
+- macOS Tahoe 26.7.2 (aarch64, darwin23), R version 4.6.2 (2026-10-29)
 
 ## R CMD check results
 
